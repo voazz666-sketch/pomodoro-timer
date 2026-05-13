@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>番茄钟 - Pomodoro Timer</title>
+<style>
+  /*
+   * 全局重置
+   * box-sizing: border-box 让所有元素的 width/height 包含 padding 和 border，
+   * 避免"宽度 100% + padding"导致溢出，这是现代 CSS 的标准做法。
+   * margin/padding 归零消除浏览器默认样式差异。
+   */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  /*
+   * body 布局
+   * 用 flexbox 居中 .container，比 transform 居中更稳定（不会产生半像素模糊）。
+   * min-height: 100vh 保证内容不满一屏时也能垂直居中。
+   * 渐变背景用三个相近的深蓝色营造深度感，比纯色更有层次。
+   * user-select: none 防止双击按钮时选中文字（桌面应用常见做法）。
+   */
+  body {
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 100vh;
+    background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+    user-select: none;
+  }
+
+  /*
+   * 主容器 - 毛玻璃效果
+   * rgba(255,255,255,0.05) 半透明白底 + backdrop-filter: blur(20px)
+   * 共同实现毛玻璃（frosted glass），让背景的渐变能微微透过来，
+   * 比纯色卡片更有质感。这种处理在现代 UI 中很流行。
+   * box-shadow 两层：大范围阴影做深度，1px 边框做微妙的边缘高光。
+   * max-width 限制宽度，width: 90% 保证小屏幕不贴边。
+   */
+  .container {
+    background: rgba(255,255,255,0.05);
+    backdrop-filter: blur(20px);
+    border-radius: 30px;
+    padding: 50px 40px;
+    text-align: center;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.3), 0 0 0 1px rgba(255,255,255,0.1);
+    max-width: 440px;
+    width: 90%;
+  }
+
+  /*
+   * 模式切换标签栏
+   * 用 flex 布局让三个标签等宽分布，gap 控制间距。
+   * 外层半透明背景包裹所有 tab，形成"分段控制器"（segmented control），
+   * 这是 iOS/macOS 常见的设计模式，用户一眼就知道是切换。
+   */
+  .tabs {
+    display: flex;
+    gap: 4px;
+    background: rgba(255,255,255,0.08);
+    border-radius: 12px;
+    padding: 4px;
+    margin-bottom: 36px;
+  }
+
+  /*
+   * 单个 tab 按钮
+   * flex: 1 让三个按钮均分父容器宽度。
+   * 默认半透明文字，激活态加亮色背景 + 白色文字，形成滑块高亮效果。
+   * transition 让切换平滑，letter-spacing 增加中文字符间距。
+   */
+  .tab {
+    flex: 1;
+    padding: 10px 8px;
+    border: none;
+    border-radius: 10px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 600;
+    color: rgba(255,255,255,0.5);
+    background: transparent;
+    transition: all 0.3s ease;
+    letter-spacing: 0.5px;
+  }
+
+  .tab.active {
+    background: rgba(255,255,255,0.15);
+    color: #fff;
+  }
+
+  .tab:hover:not(.active) {
+    color: rgba(255,255,255,0.8);
+  }
+
+  /*
+   * 圆形进度环区域
+   * position: relative 作为锚点，让内部的 SVG 和文字绝对定位。
+   * 宽高固定 260px，配合 margin: 0 auto 水平居中。
+   */
+  .timer-ring {
+    position: relative;
+    width: 260px;
+    height: 260px;
+    margin: 0 auto 30px;
+  }
+
+  /*
+   * SVG 背景圆环
+   * fill: none 只画边框不填充，stroke 设半透明白色做背景轨道。
+   * stroke-width: 8 让环有一定粗细，视觉上足够醒目但不臃肿。
+   */
+  .ring-bg {
+    fill: none;
+    stroke: rgba(255,255,255,0.08);
+    stroke-width: 8;
+  }
+
+  /*
+   * SVG 进度圆环
+   * stroke-dasharray 和 stroke-dashoffset 是实现环形进度的关键：
+   * - dasharray 设为圆周长 753.98（2π×120），让虚线等于整圈
+   * - dashoffset 从 0 变到 753.98 时，实线从完整变成消失
+   * transform: rotate(-90deg) 让进度从 12 点方向开始（SVG 默认从 3 点方向）
+   * stroke-linecap: round 让端点圆润，比 flat 端点更精致
+   */
+  .ring-progress {
+    fill: none;
+    stroke: #e94560;
+    stroke-width: 8;
+    stroke-linecap: round;
+    transform: rotate(-90deg);
+    transform-origin: 50% 50%;
+    transition: stroke-dashoffset 0.3s ease;
+  }
+
+  /*
+   * 时间数字
+   * 绝对定位在圆环正中央（top:50% left:50% 配合 transform 回拉）。
+   * 等宽字体保证数字变化时不会左右抖动（因为 1 和 0 宽度一致）。
+   * font-variant-numeric: tabular-nums 是等宽数字的额外保险。
+   */
+  .time-display {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    font-size: 64px;
+    font-weight: 700;
+    color: #fff;
+    letter-spacing: 2px;
+    font-variant-numeric: tabular-nums;
+    font-family: 'SF Mono', 'Consolas', 'Courier New', monospace;
+  }
+
+  /*
+   * 番茄计数文字
+   * 半透明小字，其中数字用主题色高亮（通过 span 选择器）。
+   */
+  .session-count {
+    font-size: 13px;
+    color: rgba(255,255,255,0.4);
+    margin-bottom: 30px;
+    letter-spacing: 1px;
+  }
+
+  .session-count span {
+    color: #e94560;
+    font-weight: 700;
+    font-size: 16px;
+  }
+
+  /*
+   * 按钮容器
+   * flex 布局 + gap 控制间距，justify-content: center 居中。
+   */
+  .controls {
+    display: flex;
+    gap: 12px;
+    justify-content: center;
+  }
+
+  /*
+   * 通用按钮样式
+   * border-radius: 25px 做胶囊型按钮（pill button），比直角按钮更友好。
+   * transition 让 hover/active 状态变化平滑。
+   */
+  .btn {
+    padding: 12px 28px;
+    border: none;
+    border-radius: 25px;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    letter-spacing: 0.5px;
+    transition: all 0.2s ease;
+  }
+
+  /*
+   * 点击缩放反馈
+   * scale(0.95) 模拟物理按压感，这是移动端常见的触觉反馈模拟。
+   * 不需要 JS 就能实现，比监听 mousedown 更简洁。
+   */
+  .btn:active {
+    transform: scale(0.95);
+  }
+
+  /*
+   * 开始/暂停按钮（主按钮）
+   * 红色主题色，min-width 保证文字从"开始"变"暂停"时宽度不变（避免按钮抖动）。
+   * hover 时加深颜色 + 外发光，增强可点击的暗示。
+   */
+  .btn-start {
+    background: #e94560;
+    color: #fff;
+    min-width: 120px;
+  }
+
+  .btn-start:hover {
+    background: #d63850;
+    box-shadow: 0 8px 25px rgba(233,69,96,0.4);
+  }
+
+  /*
+   * 暂停状态时按钮变黄色
+   * 颜色状态的切换给用户明确的视觉信号：当前正在运行中。
+   * 黄色代表"注意/暂停"，红色代表"开始行动"，这是颜色语义的常识运用。
+   */
+  .btn-start.pause {
+    background: #ffc107;
+    color: #1a1a2e;
+  }
+
+  .btn-start.pause:hover {
+    background: #e5ac00;
+    box-shadow: 0 8px 25px rgba(255,193,7,0.4);
+  }
+
+  /*
+   * 重置按钮（次要按钮）
+   * 半透明底 + 暗色文字，视觉权重低于主按钮。
+   * hover 时变亮，明确可交互。
+   */
+  .btn-reset {
+    background: rgba(255,255,255,0.1);
+    color: rgba(255,255,255,0.7);
+    min-width: 80px;
+  }
+
+  .btn-reset:hover {
+    background: rgba(255,255,255,0.2);
+    color: #fff;
+  }
+
+  /*
+   * 状态提示文字
+   * 位于按钮下方，用 min-height 预留空间，
+   * 这样提示文字出现/消失时不会导致布局跳动。
+   */
+  .status-text {
+    margin-top: 20px;
+    font-size: 13px;
+    color: rgba(255,255,255,0.35);
+    letter-spacing: 0.5px;
+    min-height: 20px;
+  }
+</style>
+</head>
+<body>
+
+<!--
+  HTML 结构设计思路：
+  整个应用只有三个交互元素（tab 切换、开始暂停、重置），
+  不需要框架，原生 DOM 操作即可。
+  data-mode 属性把模式信息写在 DOM 上，JS 通过 dataset 读取，
+  这样 HTML 和 JS 的耦合是松散的（约定优于硬编码）。
+-->
+<div class="container">
+  <!-- 模式切换：用 button 而非 a/div，因为 button 天然支持键盘导航和无障碍 -->
+  <div class="tabs">
+    <button class="tab active" data-mode="pomodoro">🍅 专注</button>
+    <button class="tab" data-mode="shortBreak">☕ 短休息</button>
+    <button class="tab" data-mode="longBreak">🌿 长休息</button>
+  </div>
+
+  <!--
+    进度环用 SVG 而非 CSS border/background 实现：
+    SVG stroke-dasharray/dashoffset 可以精确控制弧长，
+    CSS 的 conic-gradient 虽然也能做环形进度，但动画性能不如 SVG，
+    且 SVG 的 stroke-linecap: round 天然支持圆角端点。
+  -->
+  <div class="timer-ring">
+    <svg width="260" height="260" viewBox="0 0 260 260">
+      <circle class="ring-bg" cx="130" cy="130" r="120"/>
+      <circle class="ring-progress" id="progressRing" cx="130" cy="130" r="120"
+              stroke-dasharray="753.98" stroke-dashoffset="0"/>
+    </svg>
+    <div class="time-display" id="timeDisplay">25:00</div>
+  </div>
+
+  <div class="session-count">
+    今日完成 <span id="sessionCount">0</span> 个番茄
+  </div>
+
+  <div class="controls">
+    <button class="btn btn-reset" id="resetBtn">重置</button>
+    <button class="btn btn-start" id="startBtn">开始</button>
+  </div>
+</div>
+
+<script>
+// ============================================================
+// 常量定义
+// ============================================================
+
+/*
+ * 圆周长 = 2 × π × 半径120 = 753.98
+ * 预计算并硬编码，避免每次 updateProgress 都重新计算。
+ * 这个值会赋给 SVG circle 的 stroke-dasharray，
+ * 当我们减小 stroke-dashoffset 时，实线部分减少，形成进度倒退的效果。
+ */
+const CIRCUMFERENCE = 2 * Math.PI * 120;
+
+/*
+ * 三种模式的配置
+ * 用对象而非数组，因为需要通过 key（如 'pomodoro'）快速查找。
+ * 每种模式有：
+ *   label  - 仅用于注释（未来可能用于标题显示）
+ *   duration - 以秒为单位，方便定时器计算（比分钟更精确，避免浮点）
+ *   color  - 每个模式不同的主题色，通过修改 stroke 属性动态切换
+ *
+ * 时间设计遵循经典番茄工作法：
+ *   25 分钟专注 + 5 分钟短休，每 4 个番茄后长休 15 分钟
+ */
+const MODES = {
+  pomodoro:    { label: '专注', duration: 25 * 60, color: '#e94560' },
+  shortBreak:  { label: '短休息', duration: 5 * 60, color: '#0f9b8e' },
+  longBreak:   { label: '长休息', duration: 15 * 60, color: '#4a9eff' }
+};
+
+// ============================================================
+// 状态变量
+// ============================================================
+
+/*
+ * 当前模式、剩余时间、总时间
+ * timeLeft 和 totalTime 是计时器的核心数据：
+ *   timeLeft / totalTime = 完成比例，用于计算圆环进度
+ * 用秒而非毫秒存储，因为界面只显示到秒，
+ * 且 setInterval 的 1000ms 间隔直接对应 1 秒。
+ */
+let currentMode = 'pomodoro';
+let timeLeft = MODES.pomodoro.duration;
+let totalTime = MODES.pomodoro.duration;
+
+/*
+ * timerInterval 存储 setInterval 返回的 ID，
+ * 用于 clearInterval 停止计时。
+ * 初始为 null，方便判断"是否正在运行"：
+ *   isRunning 布尔值比检查 timerInterval !== null 语义更清晰。
+ */
+let timerInterval = null;
+let isRunning = false;
+
+/*
+ * 从 localStorage 读取今日番茄数
+ * 为什么用 localStorage 而非 cookie / IndexedDB？
+ *   - cookie 每次 HTTP 请求都会发送，这个是纯前端应用，不需要
+ *   - IndexedDB 太重型，一个数字用不着
+ *   - localStorage 同步读写，API 最简单，数据量小（就一个数字）
+ *
+ * parseInt 处理 null 的情况：localStorage 没有 key 时 getItem 返回 null，
+ * null || '0' = '0'，parseInt('0') = 0。
+ */
+let sessionCount = parseInt(localStorage.getItem('pomodoro-sessions') || '0');
+let todayDate = localStorage.getItem('pomodoro-date');
+
+/*
+ * 每日自动清零
+ * 用 toDateString() 比较日期（如 "Mon May 12 2026"），
+ * 比比较时间戳更简单——不需要处理时区和午夜边界。
+ * localStorage 存的就是 toDateString 的结果。
+ */
+const today = new Date().toDateString();
+if (todayDate !== today) {
+  sessionCount = 0;
+  localStorage.setItem('pomodoro-sessions', '0');
+  localStorage.setItem('pomodoro-date', today);
+}
+
+// ============================================================
+// DOM 元素引用
+// ============================================================
+
+/*
+ * 一次性获取所有 DOM 引用并缓存
+ * 避免每次需要时都 document.getElementById（虽然现代浏览器很快，但这是好习惯）。
+ * 放在顶部而不是函数内部，因为元素不会变化。
+ */
+const tabs = document.querySelectorAll('.tab');
+const timeDisplay = document.getElementById('timeDisplay');
+const progressRing = document.getElementById('progressRing');
+const startBtn = document.getElementById('startBtn');
+const resetBtn = document.getElementById('resetBtn');
+const sessionCountEl = document.getElementById('sessionCount');
+
+sessionCountEl.textContent = sessionCount;
+
+// ============================================================
+// 音频系统（Web Audio API）
+// ============================================================
+
+/*
+ * 为什么用 Web Audio API 而不用 <audio> 标签？
+ *   - <audio> 需要外部音频文件或 base64 data URI，文件大且不灵活
+ *   - Web Audio API 可以程序化生成任意频率/时长的音调
+ *   - 延迟更低，createOscillator 是实时合成，不需要解码
+ *   - 可以精确控制音量和衰减（gain.exponentialRampToValueAtTime）
+ *
+ * AudioContext 只在需要时创建（这里提前创建了），
+ * 有些浏览器限制必须在用户交互后创建，但这里构造函数调用在页面的 <script> 中，
+ * 可能会被 Chrome 的自动播放策略阻止——不过我们在用户点击"开始"后才调用 playAlarm，
+ * 所以实际上是在用户手势后播放，符合浏览器策略。
+ *
+ * webkitAudioContext 是 Safari 的旧前缀兼容。
+ */
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+/*
+ * 播放单次提示音
+ * @param freq     频率（Hz），如 523.25 = C5
+ * @param duration 持续秒数
+ * @param type     波形：'sine' 柔和纯净，'square' 像 8-bit 游戏，'triangle' 介于两者
+ *
+ * 为什么要做 gain 衰减？
+ *   OscillatorNode 直接输出会导致"咔嗒"声（波形突然中断），
+ *   用 exponentialRampToValueAtTime 在结束前把音量降到接近 0，
+ *   避免不连续的波形边缘产生的杂音。
+ *
+ * 为什么用 exponentialRamp 而非 linearRamp？
+ *   人耳对音量感知是对数的，指数衰减听起来更自然。
+ */
+function playBeep(freq, duration, type) {
+  type = type || 'sine';
+  var osc = audioCtx.createOscillator();
+  var gain = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start(audioCtx.currentTime);
+  osc.stop(audioCtx.currentTime + duration);
+}
+
+/*
+ * 播放完成提示音：三音阶上行
+ * C5 → E5 → G5（C 大调和弦），间隔 200ms
+ * 这种上行音阶给人以"完成、积极"的心理暗示。
+ *
+ * 用 forEach 的第二个参数 i 计算延迟：
+ *   第 0 个音符 0ms，第 1 个 200ms，第 2 个 400ms
+ */
+function playAlarm() {
+  [523.25, 659.25, 783.99].forEach(function(freq, i) {
+    setTimeout(function() { playBeep(freq, 0.4, 'sine'); }, i * 200);
+  });
+}
+
+/*
+ * 初始化显示
+ * 页面加载时把时间显示为 25:00，否则会显示占位文字或空白。
+ */
+updateDisplay();
+
+// ============================================================
+// Tab 切换逻辑
+// ============================================================
+
+tabs.forEach(function(tab) {
+  tab.addEventListener('click', function() {
+    /*
+     * 计时器运行时禁止切换模式
+     * 如果不禁止，切换后 timeLeft/totalTime 会变，
+     * 但圆形进度是相对于 totalTime 计算的，会导致进度环跳动。
+     * 用户需要先暂停或重置才能切换——这是番茄钟应用的常见约束。
+     */
+    if (isRunning) return;
+    switchMode(tab.dataset.mode);
+  });
+});
+
+/*
+ * 切换模式
+ * 重置 timeLeft/totalTime 为新模式的时长，
+ * 更新 tab 高亮、环颜色、进度和显示。
+ */
+function switchMode(mode) {
+  currentMode = mode;
+  timeLeft = MODES[mode].duration;
+  totalTime = MODES[mode].duration;
+
+  // 移除所有 tab 的 active，再给当前 tab 加上
+  tabs.forEach(function(t) { t.classList.remove('active'); });
+  document.querySelector('[data-mode="' + mode + '"]').classList.add('active');
+
+  /*
+   * 直接修改 stroke 颜色而非用 class 切换
+   * 因为颜色是动态的（三种模式三种颜色），用 class 需要写三个 CSS 规则，
+   * 不如直接设置 style.stroke 简洁。
+   */
+  progressRing.style.stroke = MODES[mode].color;
+  updateDisplay();
+  resetProgress();
+}
+
+// ============================================================
+// 显示更新
+// ============================================================
+
+/*
+ * 更新时间和进度环
+ * padStart(2, '0') 保证个位数前补零（如 "05:03" 而非 "5:3"），
+ * 这不仅是美观问题——等宽效果依赖补零来保持字符串长度恒定。
+ */
+function updateDisplay() {
+  var mins = Math.floor(timeLeft / 60);
+  var secs = timeLeft % 60;
+  timeDisplay.textContent = String(mins).padStart(2, '0') + ':' + String(secs).padStart(2, '0');
+  updateProgress();
+}
+
+/*
+ * 更新环形进度
+ * offset = 圆周长 × 剩余比例
+ *   剩余 100% → offset = 0（实线完整，环满）
+ *   剩余 50%  → offset = 377（实线一半，环半满）
+ *   剩余 0%   → offset = 754（实线全部消失，环空）
+ *
+ * 注意：这里的进度是"剩余"而非"已用"。
+ * 如果需要显示"已用"的进度，应该用 (1 - timeLeft/totalTime) × 圆周长。
+ * 但这样就需要从 12 点方向逆时针消失，视觉上更直观地看到时间流逝。
+ */
+function updateProgress() {
+  var offset = CIRCUMFERENCE * (1 - timeLeft / totalTime);
+  progressRing.style.strokeDashoffset = offset;
+}
+
+/*
+ * 重置进度为满环
+ */
+function resetProgress() {
+  progressRing.style.strokeDashoffset = 0;
+}
+
+// ============================================================
+// 计时核心
+// ============================================================
+
+/*
+ * 每秒执行一次
+ * 为什么用 setInterval 而非递归 setTimeout？
+ *   - setInterval 语义更清晰：每 1000ms 执行一次
+ *   - 递归 setTimeout 可以避免回调积压，但 setInterval 更简洁
+ *   - 这里 tick 执行很快（就更新几个 DOM），不会积压
+ *
+ * 为什么不用 requestAnimationFrame？
+ *   - rAF 适合 60fps 动画，我们只需要 1fps 的更新，太浪费
+ *   - rAF 在标签页不可见时会暂停，反而会让计时不准
+ *   - setInterval 在后台时浏览器会降频，但不会完全停止
+ */
+function tick() {
+  timeLeft--;
+  updateDisplay();
+
+  if (timeLeft <= 0) {
+    complete();
+  }
+}
+
+/*
+ * 计时完成
+ * 1. 停止定时器
+ * 2. 播放提示音
+ * 3. 发送桌面通知（如果已授权）
+ * 4. 番茄计数 +1（仅专注模式）
+ * 5. 按钮恢复为"开始"状态
+ */
+function complete() {
+  clearInterval(timerInterval);
+  isRunning = false;
+
+  playAlarm();
+
+  /*
+   * Notification API
+   * 只有在用户之前点击页面时授予了权限才会弹出。
+   * 权限是在 document 首次 click 时通过 Notification.requestPermission() 请求的。
+   * 注意：从 http:// 打开的本地文件可能不支持 Notification，
+   * 需要用 http://localhost 或 file:// 协议。
+   */
+  if (Notification.permission === 'granted') {
+    new Notification('番茄钟', {
+      body: currentMode === 'pomodoro'
+        ? '🍅 专注时间结束！休息一下吧。'
+        : '⏰ 休息时间结束！开始新的番茄吧。',
+      icon: '🍅'
+    });
+  }
+
+  /*
+   * 只在"专注"模式结束时计数
+   * 休息模式不计入番茄数——这是番茄工作法的标准做法。
+   */
+  if (currentMode === 'pomodoro') {
+    sessionCount++;
+    sessionCountEl.textContent = sessionCount;
+    localStorage.setItem('pomodoro-sessions', sessionCount);
+  }
+
+  // 恢复按钮状态
+  startBtn.textContent = '开始';
+  startBtn.classList.remove('pause');
+  updateDisplay();
+  showStatus(currentMode === 'pomodoro' ? '✅ 番茄完成！干得漂亮！' : '⏰ 休息结束！');
+}
+
+/*
+ * 显示临时状态消息
+ * 3 秒后自动消失。
+ * 如果 DOM 中还没有 .status-text 元素则动态创建一个。
+ * 这种"按需创建"的方式避免了 HTML 中放一个永远空白的 div。
+ */
+function showStatus(msg) {
+  var el = document.querySelector('.status-text') || createStatusEl();
+  el.textContent = msg;
+  setTimeout(function() { el.textContent = ''; }, 3000);
+}
+
+function createStatusEl() {
+  var el = document.createElement('div');
+  el.className = 'status-text';
+  document.querySelector('.container').appendChild(el);
+  return el;
+}
+
+// ============================================================
+// 通知权限
+// ============================================================
+
+/*
+ * 在用户首次点击页面时请求通知权限
+ * 浏览器的 Notification.requestPermission() 必须在用户手势（click/keydown）中调用，
+ * 不能在页面加载时自动调用，否则会被静默拒绝。
+ *
+ * { once: true } 让这个监听器触发一次后自动移除，避免每次都检查。
+ */
+document.addEventListener('click', function() {
+  if (Notification.permission === 'default') {
+    Notification.requestPermission();
+  }
+}, { once: true });
+
+// ============================================================
+// 开始 / 暂停
+// ============================================================
+
+startBtn.addEventListener('click', function() {
+  if (isRunning) {
+    /*
+     * 暂停：清除定时器，按钮变"继续"
+     * 注意：不清除 timeLeft，保留当前剩余时间。
+     * 这样用户可以从断点继续，符合番茄钟的"中断-恢复"场景。
+     */
+    clearInterval(timerInterval);
+    isRunning = false;
+    startBtn.textContent = '继续';
+    startBtn.classList.remove('pause');
+    showStatus('⏸ 已暂停');
+  } else {
+    /*
+     * 开始/继续：启动定时器，按钮变"暂停"（黄色）
+     * setInterval 返回的 ID 存起来，后续 clearInterval 要用。
+     */
+    isRunning = true;
+    timerInterval = setInterval(tick, 1000);
+    startBtn.textContent = '暂停';
+    startBtn.classList.add('pause');
+    showStatus(currentMode === 'pomodoro' ? '🍅 专注中...' : '☕ 休息中...');
+  }
+});
+
+// ============================================================
+// 重置
+// ============================================================
+
+resetBtn.addEventListener('click', function() {
+  /*
+   * 重置：停止计时 + 时间回到当前模式的初始值
+   * 注意：重置的是当前模式的时间（不是永远回到 25:00），
+   * 如果当前在短休息模式，重置后回到 5:00。
+   * 这比"重置到专注模式"更符合直觉。
+   */
+  clearInterval(timerInterval);
+  isRunning = false;
+  timeLeft = MODES[currentMode].duration;
+  totalTime = MODES[currentMode].duration;
+  startBtn.textContent = '开始';
+  startBtn.classList.remove('pause');
+  updateDisplay();
+  resetProgress();
+  showStatus('🔄 已重置');
+});
+
+/*
+ * 初始化进度环颜色
+ * CSS 默认是 #e94560（专注模式的红色），这里显式设置确保一致。
+ */
+progressRing.style.stroke = MODES.pomodoro.color;
+</script>
+</body>
+</html>
